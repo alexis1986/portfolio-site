@@ -50,9 +50,9 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: alexis1986/security-workflows/.github/workflows/secrets.yml@main
+    uses: alexis1986/security-workflows/.github/workflows/secrets.yml@v1.0.0
     with:
-      mode: report
+      mode: enforce
       upload-sarif: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
       artifact-name: secrets-report
 
@@ -61,9 +61,9 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: alexis1986/security-workflows/.github/workflows/sca.yml@main
+    uses: alexis1986/security-workflows/.github/workflows/sca.yml@v1.0.0
     with:
-      mode: report
+      mode: enforce
       upload-sarif: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
       artifact-name: sca-report
 
@@ -72,9 +72,9 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: alexis1986/security-workflows/.github/workflows/sast.yml@main
+    uses: alexis1986/security-workflows/.github/workflows/sast.yml@v1.0.0
     with:
-      mode: report
+      mode: enforce
       upload-sarif: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
       artifact-name: sast-report
 
@@ -83,9 +83,9 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: alexis1986/security-workflows/.github/workflows/iac.yml@main
+    uses: alexis1986/security-workflows/.github/workflows/iac.yml@v1.0.0
     with:
-      mode: report
+      mode: enforce
       upload-sarif: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
       artifact-name: iac-report
 
@@ -94,9 +94,7 @@ jobs:
   deploy:
     name: Deploy to S3 and invalidate CloudFront
     needs: [ci, secrets, sca, sast, iac]
-    # Ventana de baseline en modo report: un error de herramienta de escaneo no debe frenar el deploy
-    # (solo CI debe pasar). Volver a `needs` estricto cuando las capas pasen a enforce (fase 4).
-    if: ${{ !cancelled() && github.event_name == 'push' && needs.ci.result == 'success' }}
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
@@ -143,6 +141,10 @@ jobs:
 
       - name: Verify static export
         run: pnpm verify:export
+
+      # El DAST (security-dast.yml) espera a que el sitio sirva este commit en /version.txt.
+      - name: Write version.txt
+        run: echo "${GITHUB_SHA}" > out/version.txt
 
       - name: AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
