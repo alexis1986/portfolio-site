@@ -42,6 +42,9 @@ jobs:
       - name: E2E (includes build and launch-readiness)
         run: pnpm test:e2e
 
+      - name: Verify static export
+        run: pnpm verify:export
+
   secrets:
     name: Secrets
     permissions:
@@ -86,40 +89,83 @@ jobs:
       upload-sarif: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
       artifact-name: iac-report
 
-  # Builds the image, scans it and, on push to main only, pushes that same
-  # scanned image (no rebuild). Pull requests build and scan without pushing.
-  image-scan:
-    name: Image scan and push
+  # Publica el export estático en S3 y invalida CloudFront. Solo en push a main, dentro del
+  # Environment `production` (revisor obligatorio), con credenciales OIDC de corta duración.
+  deploy:
+    name: Deploy to S3 and invalidate CloudFront
     needs: [ci, secrets, sca, sast, iac]
-    # Report-mode baseline window: scanner tool errors must not stop deploys, so
-    # the job runs even if a scan layer failed (only CI must pass). Revert to
-    # plain `needs` gating when the layers flip to enforce (Phase 4).
-    if: ${{ !cancelled() && needs.ci.result == 'success' }}
+    # Ventana de baseline en modo report: un error de herramienta de escaneo no debe frenar el deploy
+    # (solo CI debe pasar). Volver a `needs` estricto cuando las capas pasen a enforce (fase 4).
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.ci.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
     permissions:
       contents: read
-      security-events: write
-      packages: write
-    uses: alexis1986/security-workflows/.github/workflows/image-scan.yml@main
-    with:
-      mode: report
-      upload-sarif: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
-      image-name: portfolio-site
-      artifact-name: image-report
-      push: ${{ github.event_name == 'push' }}
-      push-tags: |
-        ghcr.io/alexis1986/portfolio-site:latest
-        ghcr.io/alexis1986/portfolio-site:sha-${{ github.sha }}
-
-  sign-sbom:
-    name: SBOM and signature
-    needs: image-scan
-    # Same baseline-window rule as image-scan: revert to plain `needs` gating in Phase 4.
-    if: ${{ !cancelled() && github.event_name == 'push' && needs.image-scan.result == 'success' }}
-    permissions:
-      contents: read
-      packages: write
       id-token: write
-    uses: alexis1986/security-workflows/.github/workflows/sign-sbom.yml@main
-    with:
-      image-ref: ghcr.io/alexis1986/portfolio-site@${{ needs.image-scan.outputs.digest }}
-      signing: keyless
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      SITE_BUCKET: ${{ vars.AWS_SITE_BUCKET }}
+      SITE_DISTRIBUTION_ID: ${{ vars.AWS_SITE_DISTRIBUTION_ID }}
+      CACHE_HTML: public, max-age=0, s-maxage=300, must-revalidate
+      CACHE_IMMUTABLE: public, max-age=31536000, immutable
+    steps:
+      - name: Check deploy variables
+        env:
+          ROLE_ARN: ${{ vars.AWS_SITE_ROLE_ARN }}
+        run: |
+          for v in ROLE_ARN SITE_BUCKET SITE_DISTRIBUTION_ID; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Falta la variable de repo para ${v} (AWS_SITE_ROLE_ARN, AWS_SITE_BUCKET, AWS_SITE_DISTRIBUTION_ID)."
+              exit 1
+            fi
+          done
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build static export
+        run: pnpm build
+
+      - name: Verify static export
+        run: pnpm verify:export
+
+      - name: AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_SITE_ROLE_ARN }}
+          aws-region: us-east-1
+
+      # 1) Assets con hash: cache inmutable. Sin --delete: el HTML cacheado puede seguir apuntando a chunks previos.
+      - name: Sync hashed assets
+        run: aws s3 sync out/_next/static "s3://${SITE_BUCKET}/_next/static" --cache-control "${CACHE_IMMUTABLE}"
+
+      # 2) Resto del sitio (HTML, robots, sitemap...) con revalidación; --delete retira lo que ya no existe.
+      - name: Sync site
+        run: |
+          aws s3 sync out "s3://${SITE_BUCKET}" --delete \
+            --exclude "_next/static/*" --exclude "opengraph-image" \
+            --cache-control "${CACHE_HTML}"
+
+      # 3) La imagen OG sale sin extensión: se fija el content-type explícitamente.
+      - name: Upload opengraph-image
+        run: |
+          aws s3 cp out/opengraph-image "s3://${SITE_BUCKET}/opengraph-image" \
+            --content-type image/png --cache-control "${CACHE_HTML}"
+
+      - name: Invalidate CloudFront
+        run: aws cloudfront create-invalidation --distribution-id "${SITE_DISTRIBUTION_ID}" --paths "/*"
