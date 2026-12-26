@@ -7,16 +7,18 @@ A bilingual (Spanish/English) portfolio site for Alexis Castellano, Solutions Ar
 ```bash
 pnpm install
 pnpm dev            # start the dev server at http://localhost:3000
-pnpm build          # production build
+pnpm build          # static export to ./out (output: 'export')
+pnpm preview        # serve ./out at http://localhost:3000
+pnpm verify:export  # check that ./out has the files S3/CloudFront serve
 pnpm lint           # lint with eslint
 pnpm test:e2e       # run the Playwright end-to-end suite
 ```
 
-`pnpm build` produces a Next.js `standalone` output used by the Docker image (see `Dockerfile`).
+`pnpm build` produces a fully static export in `out/`. The E2E suite runs against `pnpm preview` (the same static files that get published). Set `BASE_URL` to run it against another deployment, e.g. `BASE_URL=https://alexdevvv.com pnpm exec playwright test tests/e2e/launch-readiness.spec.ts`.
 
 ## Deployment
 
-Deployment is managed in the `homelab-infra` repository under `apps/portfolio-site`. This repo only provides the Docker image, which listens on port `3000` and runs `node server.js`.
+On every push to `main`, the `deploy` job in `.github/workflows/publish.yml` builds the static export, syncs it to a private S3 bucket and invalidates the CloudFront distribution. It runs in the `production` GitHub Environment and authenticates with short-lived AWS credentials through OIDC (no static keys). The infrastructure (S3, CloudFront, ACM, DNS) lives in the `homelab-infra` repository. Deploy settings come from repository variables: `AWS_SITE_ROLE_ARN`, `AWS_SITE_BUCKET` and `AWS_SITE_DISTRIBUTION_ID`.
 
 ## Before going live
 
@@ -26,11 +28,3 @@ Deployment is managed in the `homelab-infra` repository under `apps/portfolio-si
 ## Known limitation: language toggle is client-side
 
 The ES/EN toggle runs on the client, so the server-rendered HTML, `<title>` and meta description are always Spanish. Search engines index the Spanish version (`<html lang="es">`).
-
-## Known limitation: E2E test does not cover the Docker production entrypoint
-
-The Playwright E2E suite's `webServer` runs `pnpm start` (`next start`) to serve the app under test. This is **not** the same code path as the Docker image's production entrypoint, which runs `node server.js` from the Next.js `standalone` build output (see `Dockerfile`). In fact, `next start` is not officially supported when `output: "standalone"` is configured — Next.js prints a warning to that effect.
-
-The standalone server (`node .next/standalone/server.js`) was manually verified to work correctly via `docker run` during initial development, but there is currently no automated regression test that exercises that exact path — a Next.js patch release could in principle change behavior here without it counting as a breaking change upstream.
-
-A future improvement would be a portable script (Node-based, not `cp -r`, since this project is developed on Windows) that copies `public/` and `.next/static` into `.next/standalone/` and runs the standalone server locally, with Playwright's `webServer` config pointed at that script instead of `next start`. This would make the automated E2E gate exercise the same entrypoint that production actually runs.

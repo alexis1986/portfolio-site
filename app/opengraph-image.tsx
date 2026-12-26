@@ -48,3 +48,6 @@ export default function OpengraphImage() {
     size,
   );
 }
+
+// Requerido por output: 'export' (se genera en el build).
+export const dynamic = 'force-static';
