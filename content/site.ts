@@ -310,8 +310,8 @@ export const siteCopy: SiteCopy = {
       {
         name: 'homelab-infra',
         pattern: {
-          es: 'Plataforma GitOps · Kubernetes, ArgoCD',
-          en: 'GitOps platform · Kubernetes, ArgoCD',
+          es: 'Infraestructura como código · AWS, Terraform',
+          en: 'Infrastructure as code · AWS, Terraform',
         },
         githubUrl: null,
       },
